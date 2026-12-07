@@ -13,6 +13,8 @@ The application uses ZenRows to retrieve webpage content, BeautifulSoup to clean
 ## Key Features
 
 - Accepts a webpage URL and a natural-language question.
+- Stores successfully extracted webpage text in a local SQLite cache, so repeat questions about the same URL can reuse the saved content.
+- Reuses cached content for 24 hours; expired entries are fetched again.
 - Retrieves JavaScript-rendered webpage content using the ZenRows API.
 - Removes common non-content HTML elements such as scripts, styles, navigation, headers, and footers.
 - Sends the extracted text and the user's question to an LLM.
@@ -25,14 +27,17 @@ The application uses ZenRows to retrieve webpage content, BeautifulSoup to clean
 flowchart TD
     A[User enters webpage URL] --> B[User asks a question]
     B --> C[Gradio interface]
-    C --> D[ZenRows API retrieves webpage]
-    D --> E[BeautifulSoup parses HTML]
-    E --> F[Remove scripts, styles, navigation and other unwanted elements]
-    F --> G[Extract and limit text to 10,000 characters]
-    G --> H[Build prompt with webpage content]
-    H --> I[Groq API - Llama 3.3 70B]
-    I --> J[Generate answer]
-    J --> K[Display answer in Gradio]
+    C --> D{URL found in SQLite cache?}
+    D -->|Yes, cache hit| E[Reuse stored webpage text]
+    D -->|No or expired| F[ZenRows API retrieves webpage]
+    F --> G[BeautifulSoup parses HTML]
+    G --> H[Clean and limit text to 10,000 characters]
+    H --> I[Save extracted text in SQLite cache]
+    E --> J[Build prompt with webpage content]
+    I --> J
+    J --> K[Groq API - Llama 3.3 70B]
+    K --> L[Generate answer]
+    L --> M[Display answer in Gradio]
 ```
 
 ## Technical Workflow
@@ -40,12 +45,14 @@ flowchart TD
 | Step | Component | What it does |
 |---|---|---|
 | 1. User input | Gradio | Collects a webpage URL and question |
-| 2. Webpage retrieval | ZenRows API | Retrieves webpage HTML, with JavaScript rendering enabled |
-| 3. HTML parsing | BeautifulSoup | Parses the returned HTML |
-| 4. Text extraction | Python | Removes selected non-content elements and extracts readable text |
-| 5. Context preparation | Python | Limits extracted content to 10,000 characters |
-| 6. Answer generation | Groq API + Llama 3.3 70B Versatile | Generates an answer using the webpage text and question |
-| 7. Output | Gradio | Shows the answer to the user |
+| 2. Cache lookup | SQLite | Checks whether extracted text for the URL is already stored and still fresh |
+| 3. Webpage retrieval | ZenRows API | Fetches the webpage only when there is no valid cached copy |
+| 4. HTML parsing | BeautifulSoup | Parses the returned HTML |
+| 5. Text extraction | Python | Removes selected non-content elements and extracts readable text |
+| 6. Context preparation | Python | Limits extracted content to 10,000 characters |
+| 7. Cache storage | SQLite | Saves successfully extracted text with its retrieval time for 24 hours |
+| 8. Answer generation | Groq API + Llama 3.3 70B Versatile | Generates an answer using the webpage text and question |
+| 9. Output | Gradio | Shows the answer to the user |
 
 ## Technology Stack
 
@@ -54,6 +61,7 @@ flowchart TD
 - **ZenRows API** — webpage retrieval and JavaScript rendering
 - **BeautifulSoup4** — HTML parsing and text extraction
 - **Requests** — HTTP requests to ZenRows
+- **SQLite** — local storage for cached webpage text
 - **Groq API** — access to the language model
 - **Llama 3.3 70B Versatile** — answer generation
 
@@ -110,13 +118,19 @@ Gradio will provide a local URL in the terminal. Open it in your browser to use 
 3. Select **Analyze Website**.
 4. Read the answer displayed by the application.
 
-The answer depends on the text successfully retrieved from the webpage.
+The answer depends on the text successfully retrieved from the webpage. If the same URL is requested again within 24 hours, the app reuses its cached text instead of fetching the page again.
 
 ## Current Scope and Limitations
 
 This project is a **context-based webpage question-answering prototype**. The extracted webpage text is passed directly to the language model as context.
 
-It does not currently use document embeddings, a vector database, semantic search, or a multi-chunk retrieval pipeline. The application also limits the extracted page text to 10,000 characters, so information beyond that limit may not be considered.
+It does not currently use document embeddings, a vector database, semantic search, or a multi-chunk retrieval pipeline. The application limits extracted page text to 10,000 characters, so information beyond that limit may not be considered. The SQLite cache is a simple URL-based cache, not a semantic retrieval system.
+
+### Webpage caching
+
+The app checks a local SQLite database before calling ZenRows. When a URL has a cached copy that is less than 24 hours old, the stored text is reused. If the URL is not cached or the entry has expired, the app fetches and extracts the page, then saves the new text and timestamp. This avoids repeated webpage retrieval for follow-up questions about the same URL during the cache period.
+
+The cache database is created automatically as `webpage_cache.db` in the application's working directory. On hosting platforms, local files may not persist across restarts or redeployments unless persistent storage is enabled and configured. The cache is also exact-URL based, so different URL forms for the same page may be treated as separate entries.
 
 The prompt asks the model to use the supplied webpage content, but this does not guarantee that every answer is accurate. Always verify important information against the original webpage.
 
@@ -127,6 +141,7 @@ The prompt asks the model to use the supplied webpage content, but this does not
 - Use structured content extraction and chunking instead of a fixed character limit.
 - Add source snippets or links to help users verify answers.
 - Introduce semantic retrieval for longer webpages.
+- Configure persistent storage for the SQLite cache on hosting platforms where local files are temporary.
 - Add a `requirements.txt` file and automated tests.
 - Evaluate answer quality using a prepared set of questions and reference answers.
 
